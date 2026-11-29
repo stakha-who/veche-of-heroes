@@ -9,6 +9,7 @@ check('Три уникальных матча после переноса зав
     sameValue(0, (int) $before['account_number']);
     $receipt = tryTransfer($id, 'EUW', 'ASIA');
     sameValue(1780, (int) accountState($id)['mmr']);
+    expectDomainFailure(fn () => requireMatchRanking($database, accountState($id), $before, $now), 'прежнему региону');
     expectDomainFailure(fn () => finishMatch($database, $id, $ownerId, (int) $before['id'],
         ['outcome' => 'win', 'mmr_after' => 1810], $now), 'прежнему региону');
     for ($number = 1; $number <= PLACEMENT_GAMES; $number++) {

@@ -74,7 +74,7 @@
                 <li>Интервал между переносами — 90 восходов солнца.</li>
             </ul>
             <?php if ($quote['next_at'] !== null && $quote['next_at'] > $now): ?>
-                <p>Следующая попытка доступна с <?= e($quote['next_at']->format('d.m.Y H:i:s')) ?> UTC.</p>
+                <p>Срок ожидания истекает <?= e($quote['next_at']->format('d.m.Y H:i:s')) ?> UTC.</p>
             <?php endif; ?>
             <?php if ($quote['source']['code'] === 'KR' && $quote['target'] !== null && $quote['target']['code'] !== 'KR'): ?>
                 <p class="notice" role="note">После выезда из Кореи вернуться в KR переносом нельзя.</p>

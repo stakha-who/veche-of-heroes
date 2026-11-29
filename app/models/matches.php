@@ -73,6 +73,18 @@ function assignMatch(PDO $database, int $accountId, int $ownerId, DateTimeImmuta
     }
 }
 
+function requireMatchRanking(PDO $database, array $account, array $match, DateTimeImmutable $now): array
+{
+    $ranking = rankingById($database, (int) $match['ranking_id']);
+    $season = requireSeason($database, $now);
+    if ($ranking === null || $ranking['closed_at'] !== null
+        || (int) $ranking['region_id'] !== (int) $account['current_region_id']
+        || (int) $ranking['season_id'] !== (int) $season['id']) {
+        throw new DomainException('Матч относится к прежнему региону или сезону.');
+    }
+    return $ranking;
+}
+
 function finishMatch(
     PDO $database,
     int $accountId,
@@ -99,13 +111,7 @@ function finishMatch(
             return $match;
         }
 
-        $ranking = rankingById($database, (int) $match['ranking_id']);
-        $season = requireSeason($database, $now);
-        if ($ranking === null || $ranking['closed_at'] !== null
-            || (int) $ranking['region_id'] !== (int) $account['current_region_id']
-            || (int) $ranking['season_id'] !== (int) $season['id']) {
-            throw new DomainException('Матч относится к прежнему региону или сезону.');
-        }
+        $ranking = requireMatchRanking($database, $account, $match, $now);
         $placements = (int) $ranking['placement_games'];
         $isCalibration = $ranking['confirmed_rank'] === null;
         if ($isCalibration) {

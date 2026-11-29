@@ -32,7 +32,15 @@ function matchPage(): void
         render('message', ['pageTitle' => 'Матч не найден', 'message' => 'Запусти матч из профиля.'], 404);
         return;
     }
-    render('match', ['pageTitle' => 'Матч', 'account' => $account, 'match' => $match]);
+    $completionError = null;
+    if ($match['completed_at'] === null && getenv('APP_DEMO') === '1') {
+        try {
+            requireMatchRanking(db(), $account, $match, gameTime(db(), (int) $account['owner_id']));
+        } catch (DomainException $exception) {
+            $completionError = $exception->getMessage();
+        }
+    }
+    render('match', ['pageTitle' => 'Матч', 'account' => $account, 'match' => $match, 'completionError' => $completionError]);
 }
 
 function demoMatchSubmit(): void
