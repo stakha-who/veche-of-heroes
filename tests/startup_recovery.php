@@ -2,6 +2,11 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../app/database.php';
+require __DIR__ . '/../app/models/rankings.php';
+require __DIR__ . '/../app/models/seasons.php';
+require __DIR__ . '/../app/models/transfers.php';
+require __DIR__ . '/../app/models/transfer_service.php';
+require __DIR__ . '/../app/models/demo_fixtures.php';
 
 if (getenv('APP_TEST') !== '1' || getenv('APP_DEMO') !== '1') {
     fwrite(STDERR, "Запусти проверку на новой тестовой базе с APP_TEST=1 и APP_DEMO=1.\n");
@@ -83,3 +88,87 @@ $ranking = $rank->fetch();
 assertStartupState($ranking !== false && $ranking['confirmed_rank'] === 'Изумруд II' && (int) $ranking['rank_points'] === 45,
     'После повтора не восстановлен стартовый ранг Яромира.');
 echo "OK   Повторная загрузка создаёт полный и согласованный демопрофиль\n";
+
+function assertDemoTransferHistory(PDO $database): void
+{
+    $accounts = $database->query('SELECT id, player_name, last_transfer_at FROM accounts')->fetchAll();
+    assertStartupState(count($accounts) === 9, 'Нужно проверить все девять демопрофилей.');
+    $foreignRanks = $database->query(
+        'SELECT a.player_name FROM accounts a JOIN rankings r ON r.account_id = a.id
+         WHERE r.region_id <> a.current_region_id
+            AND NOT EXISTS (
+                SELECT 1 FROM transfers t WHERE t.account_id = a.id
+                    AND r.region_id IN (t.source_region_id, t.target_region_id)
+            )'
+    );
+    assertStartupState($foreignRanks->fetchColumn() === false, 'Обнаружен ранг другого региона без переноса.');
+
+    $routes = ['Любомир' => ['EUW', 'ASIA'], 'Весна' => ['EUNE', 'EUW']];
+    foreach ($accounts as $account) {
+        $history = transferHistory($database, (int) $account['id']);
+        $route = $routes[$account['player_name']] ?? null;
+        if ($route === null) {
+            assertStartupState($history === [] && $account['last_transfer_at'] === null,
+                'Появился лишний перенос у аккаунта ' . $account['player_name']);
+            continue;
+        }
+        assertStartupState(count($history) === 1
+            && [$history[0]['source_code'], $history[0]['target_code']] === $route
+            && $history[0]['transferred_at'] === $account['last_transfer_at'],
+            'Неверная стартовая история аккаунта ' . $account['player_name']);
+    }
+}
+
+assertDemoTransferHistory($database);
+echo "OK   История регионов и переносов согласована у всех девяти демопрофилей\n";
+
+$account = $database->query("SELECT * FROM accounts WHERE player_name = 'Любомир'")->fetch();
+$accountId = (int) $account['id'];
+$ownerId = (int) $account['owner_id'];
+$euw = (int) $database->query("SELECT id FROM regions WHERE code = 'EUW'")->fetchColumn();
+$now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+$seasonId = (int) requireSeason($database, $now)['id'];
+$baseline = transferHistory($database, $accountId)[0];
+
+// Воспроизводим старый демопрофиль с пятью матчами калибровки до обновления истории.
+$database->prepare('DELETE FROM transfers WHERE account_id = ?')->execute([$accountId]);
+$database->prepare('UPDATE rankings SET closed_at = DATE_ADD(closed_at, INTERVAL 91 DAY), season_id = ?, placement_games = 5
+    WHERE account_id = ? AND region_id = ?')->execute([$seasonId, $accountId, $euw]);
+$return = performTransfer($database, $accountId, $ownerId, (int) $account['current_region_id'],
+    (int) $account['transfer_version'], $euw, bin2hex(random_bytes(16)), $seasonId, 'Алмаз IV', $now);
+
+for ($run = 0; $run < 2; $run++) {
+    [$status, $output] = runStartupScript('seed.php');
+    assertStartupState($status === 0, $output);
+}
+$history = transferHistory($database, $accountId);
+assertStartupState(count($history) === 2 && $history[0]['source_code'] === 'ASIA' && $history[0]['target_code'] === 'EUW'
+    && $history[1] === $baseline, 'Повторная загрузка не восстановила историю переноса без дублей.');
+$current = $database->query("SELECT gold, mmr, current_region_id, last_transfer_at FROM accounts WHERE id = $accountId")->fetch();
+assertStartupState((int) $current['gold'] === (int) $return['gold_after']
+    && (int) $current['mmr'] === (int) $return['mmr_after']
+    && (int) $current['current_region_id'] === $euw && $current['last_transfer_at'] === $return['transferred_at'],
+    'Восстановление истории изменило состояние существующего профиля.');
+echo "OK   Дозаполнение старой истории сохраняет последующий перенос и состояние профиля\n";
+
+resetDemoAccounts($database, $ownerId, $now);
+assertDemoTransferHistory($database);
+echo "OK   Откат возвращает согласованную стартовую историю без лишних переносов\n";
+
+$springId = (int) $database->query("SELECT id FROM accounts WHERE player_name = 'Весна'")->fetchColumn();
+$springBaseline = transferHistory($database, $springId);
+$removeHistory = $database->prepare('DELETE FROM transfers WHERE account_id = ?');
+$removeHistory->execute([$springId]);
+[$status, $output] = runStartupScript('seed.php');
+assertStartupState($status === 0, $output);
+assertStartupState(transferHistory($database, $springId) === $springBaseline,
+    'Дата переноса Весны должна сохраниться при обновлении старой базы.');
+
+$removeHistory->execute([$springId]);
+$database->prepare('UPDATE accounts SET last_transfer_at = NULL WHERE id = ?')->execute([$springId]);
+for ($run = 0; $run < 2; $run++) {
+    [$status, $output] = runStartupScript('seed.php');
+    assertStartupState($status === 0, $output);
+}
+assertDemoTransferHistory($database);
+echo "OK   Весна получает одну стартовую запись при обновлении обеих прежних версий демобазы\n";

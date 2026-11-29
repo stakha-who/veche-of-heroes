@@ -147,3 +147,36 @@ check('Откат восстанавливает демо-профили с пр
     sameValue(0, (int) $first['account_number']);
     resetDemoAccounts($database, $demoOwner, $now);
 });
+
+check('Кулдаун Весны подтверждается историей и заканчивается через 90 дней после переноса', function () use ($database, $now, $regionIds): void {
+    $demoOwner = (int) $database->query("SELECT id FROM users WHERE username = 'demo'")->fetchColumn();
+    $find = $database->prepare('SELECT id FROM accounts WHERE owner_id = ? AND player_name = ?');
+    $find->execute([$demoOwner, 'Весна']);
+    $id = (int) $find->fetchColumn();
+    $euw = (int) $regionIds['EUW'];
+    $eune = (int) $regionIds['EUNE'];
+
+    resetDemoAccounts($database, $demoOwner, $now);
+    $account = accountState($id);
+    sameValue($euw, (int) $account['current_region_id']);
+    sameValue(4000, (int) $account['gold']);
+    sameValue(1, transferCount($id));
+    $history = transferHistory($database, $id)[0];
+    sameValue('EUNE', $history['source_code']);
+    sameValue('EUW', $history['target_code']);
+    sameValue($now->modify('-1 day')->format('Y-m-d H:i:s'), $history['transferred_at']);
+    sameValue($history['transferred_at'], $account['last_transfer_at']);
+
+    $cooldownError = 'Ещё не прошло 90 восходов солнца после прошлого переноса.';
+    $quote = transferQuote($database, $account, $eune, $now);
+    sameValue($cooldownError, $quote['error']);
+    $readyAt = $quote['next_at'];
+    sameValue($now->modify('+89 days')->format('Y-m-d H:i:s'), $readyAt->format('Y-m-d H:i:s'));
+    sameValue($cooldownError, transferQuote($database, $account, $eune, $readyAt->modify('-1 second'))['error']);
+    sameValue(null, transferQuote($database, $account, $eune, $readyAt)['error']);
+    confirmTestTransfer($database, $id, $demoOwner, $euw, (int) $account['transfer_version'],
+        $eune, bin2hex(random_bytes(16)), $readyAt);
+    sameValue(2, transferCount($id));
+    sameValue(1400, (int) accountState($id)['gold']);
+    resetDemoAccounts($database, $demoOwner, $now);
+});

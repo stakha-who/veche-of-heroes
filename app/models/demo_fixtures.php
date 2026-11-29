@@ -7,11 +7,11 @@ function demoAccountFixtures(string $username): array
         'demo' => [
             ['Яромир', 'EUW', 27, 3000, 1800, null, ['Изумруд II', 45], ['Обережный пояс' => 1, 'Ратный клинок' => 1]],
             ['Велимир', 'EUNE', 21, 2600, 1650, null, ['Золото II', 6], ['Сосновое копьё' => 1]],
-            ['Любомир', 'ASIA', 36, 4300, 1920, '-91 days', ['Алмаз IV', 24], ['Серебряная гривна' => 1]],
+            ['Любомир', 'ASIA', 36, 4300, 1920, ['EUW', '-91 days', 'Изумруд I', 20], ['Алмаз IV', 24], ['Серебряная гривна' => 1]],
             ['Добрыня', 'KR', 31, 4200, 1730, null, ['Платина II', 40], ['Липовый щит' => 1]],
             ['Мирослава', 'RU', 24, 4200, 1680, null, null, ['Берестяной оберег' => 2]],
             ['Ратибор', 'EUW', 12, 1200, 1500, null, null, []],
-            ['Весна', 'EUW', 17, 4000, 1500, '-1 day', null, []],
+            ['Весна', 'EUW', 17, 4000, 1500, ['EUNE', '-1 day', null, null], null, []],
             ['Зоряна', 'EUW', 18, 4000, 1500, null, null, []],
         ],
         'guest' => [
@@ -29,14 +29,15 @@ function addDemoAccount(
     DateTimeImmutable $now,
     ?int $accountId = null
 ): int {
-    [$player, $code, $level, $gold, $mmr, $cooldown, $rank, $items] = $fixture;
-    $lastTransfer = $cooldown === null ? null : $now->modify($cooldown)->format('Y-m-d H:i:s');
+    [$player, $code, $level, $gold, $mmr, $previousTransfer, $rank, $items] = $fixture;
+    $transferTime = $previousTransfer === null ? null : $now->modify($previousTransfer[1]);
+    $lastTransfer = $transferTime?->format('Y-m-d H:i:s');
     if ($accountId === null) {
         $add = $database->prepare(
-            'INSERT INTO accounts (owner_id, player_name, current_region_id, level, gold, mmr, last_transfer_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO accounts (owner_id, player_name, current_region_id, level, gold, mmr, last_transfer_at, transfer_version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         );
-        $add->execute([$ownerId, $player, $regionIds[$code], $level, $gold, $mmr, $lastTransfer]);
+        $add->execute([$ownerId, $player, $regionIds[$code], $level, $gold, $mmr, $lastTransfer, $transferTime === null ? 0 : 1]);
         $accountId = (int) $database->lastInsertId();
     } else {
         $restore = $database->prepare(
@@ -69,10 +70,121 @@ function addDemoAccount(
             $addRank->execute([$accountId, $previousId, $regionIds[$code], 'Золото I', 30, PLACEMENT_GAMES, $now->format('Y-m-d H:i:s')]);
         }
     }
-    if ($player === 'Любомир' && $season !== null) {
-        $addRank->execute([$accountId, $season['id'], $regionIds['EUW'], 'Изумруд I', 20, PLACEMENT_GAMES, $now->format('Y-m-d H:i:s')]);
+    if ($transferTime !== null) {
+        [$sourceCode, , $sourceRank, $sourcePoints] = $previousTransfer;
+        $transferSeason = activeSeason($database, $transferTime);
+        if ($sourceRank !== null && $transferSeason !== null) {
+            $addRank->execute([$accountId, $transferSeason['id'], $regionIds[$sourceCode], $sourceRank,
+                $sourcePoints, PLACEMENT_GAMES, $lastTransfer]);
+        }
+        $transferSeasonId = $transferSeason === null ? null : (int) $transferSeason['id'];
+        saveDemoTransfer($database, $accountId, $fixture, $regionIds, $lastTransfer, $transferSeasonId);
     }
     return $accountId;
+}
+
+function saveDemoTransfer(
+    PDO $database,
+    int $accountId,
+    array $fixture,
+    array $regionIds,
+    string $transferredAt,
+    ?int $seasonId
+): void {
+    [, $targetCode, , $gold, $mmr, [$sourceCode, , $sourceRank]] = $fixture;
+    $save = $database->prepare(
+        'INSERT INTO transfers
+            (account_id, source_region_id, target_region_id, source_version, operation_key, cost, gold_after,
+             transferred_at, mmr_before, mmr_after, season_id, source_rank)
+         VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    $save->execute([$accountId, $regionIds[$sourceCode], $regionIds[$targetCode], bin2hex(random_bytes(16)),
+        TRANSFER_PRICE, $gold, $transferredAt, $mmr + transferMmrLoss(), $mmr, $seasonId, $sourceRank]);
+}
+
+function restoreDemoTransferHistory(
+    PDO $database,
+    array $account,
+    array $fixture,
+    array $regionIds,
+    DateTimeImmutable $now
+): void {
+    $accountId = (int) $account['id'];
+    [$sourceCode, $offset, $sourceRank, $sourcePoints] = $fixture[5];
+    if ($sourceRank === null) {
+        restoreDemoTransferWithoutRank($database, $account, $fixture, $regionIds, $now);
+        return;
+    }
+    // Ранее при загрузке демопрофиля исходный ранг закрывался датой загрузки без записи переноса.
+    $find = $database->prepare(
+        'SELECT r.id, r.closed_at
+         FROM rankings r
+         WHERE r.account_id = ? AND r.region_id = ? AND r.confirmed_rank = ?
+            AND r.rank_points = ? AND r.placement_games IN (?, 5)
+            AND r.provisional_rank IS NULL AND r.closed_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.ranking_id = r.id)
+            AND NOT EXISTS (
+                SELECT 1 FROM transfers t WHERE t.account_id = r.account_id
+                    AND (t.transferred_at < r.closed_at
+                        OR (t.transferred_at = r.closed_at AND t.source_region_id = r.region_id))
+            )
+         ORDER BY r.id LIMIT 1'
+    );
+    $find->execute([$accountId, $regionIds[$sourceCode], $sourceRank, $sourcePoints, PLACEMENT_GAMES]);
+    $archive = $find->fetch();
+    if ($archive === false) {
+        return;
+    }
+
+    $transferTime = (new DateTimeImmutable($archive['closed_at'], new DateTimeZone('UTC')))->modify($offset);
+    $transferredAt = $transferTime->format('Y-m-d H:i:s');
+    $season = activeSeason($database, $transferTime);
+    $seasonId = $season === null ? null : (int) $season['id'];
+    $update = $database->prepare(
+        'UPDATE rankings SET closed_at = ?, season_id = COALESCE(?, season_id) WHERE id = ?'
+    );
+    $update->execute([$transferredAt, $seasonId, $archive['id']]);
+    saveDemoTransfer($database, $accountId, $fixture, $regionIds, $transferredAt, $seasonId);
+}
+
+function restoreDemoTransferWithoutRank(
+    PDO $database,
+    array $account,
+    array $fixture,
+    array $regionIds,
+    DateTimeImmutable $now
+): void {
+    [, $initialCode, $level, $gold, $mmr, [, $offset]] = $fixture;
+    if ((int) $account['current_region_id'] !== (int) $regionIds[$initialCode] || $account['deleted_at'] !== null) {
+        return;
+    }
+    $accountId = (int) $account['id'];
+    $history = $database->prepare('SELECT 1 FROM transfers WHERE account_id = ? LIMIT 1');
+    $history->execute([$accountId]);
+    if ($history->fetchColumn() !== false) {
+        return;
+    }
+
+    $transferredAt = $account['last_transfer_at'];
+    if ($transferredAt === null) {
+        // У демопрофиля без начальной даты восстанавливаем сценарий только в стартовом состоянии.
+        $matches = $database->prepare('SELECT 1 FROM matches WHERE account_id = ? LIMIT 1');
+        $matches->execute([$accountId]);
+        if ((int) $account['level'] !== $level || (int) $account['gold'] !== $gold
+            || (int) $account['mmr'] !== $mmr || $matches->fetchColumn() !== false) {
+            return;
+        }
+        $transferredAt = $now->modify($offset)->format('Y-m-d H:i:s');
+        $update = $database->prepare(
+            'UPDATE accounts SET last_transfer_at = ?, transfer_version = transfer_version + 1 WHERE id = ?'
+        );
+        $update->execute([$transferredAt, $accountId]);
+    }
+
+    $transferTime = new DateTimeImmutable($transferredAt, new DateTimeZone('UTC'));
+    $season = activeSeason($database, $transferTime);
+    $seasonId = $season === null ? null : (int) $season['id'];
+    saveDemoTransfer($database, $accountId, $fixture, $regionIds, $transferredAt, $seasonId);
 }
 
 function resetDemoAccounts(PDO $database, int $ownerId, DateTimeImmutable $now): void

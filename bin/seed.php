@@ -5,6 +5,8 @@ require __DIR__ . '/../app/database.php';
 require __DIR__ . '/../app/models/rankings.php';
 require __DIR__ . '/../app/models/seasons.php';
 require __DIR__ . '/../app/models/game_clock.php';
+require __DIR__ . '/../app/models/transfers.php';
+require __DIR__ . '/../app/models/transfer_service.php';
 require __DIR__ . '/../app/models/demo_fixtures.php';
 
 if (getenv('APP_DEMO') !== '1') {
@@ -75,16 +77,18 @@ $serverInsert->execute([$regionIds['EUW'], 'Старый острог', 0]);
 
 
 $now = new DateTimeImmutable();
-$existing = $database->prepare('SELECT 1 FROM accounts WHERE player_name = ?');
+$existing = $database->prepare('SELECT * FROM accounts WHERE player_name = ? FOR UPDATE');
 foreach ($userIds as $username => $ownerId) {
     foreach (demoAccountFixtures($username) as $fixture) {
-        $existing->execute([$fixture[0]]);
-        if ($existing->fetchColumn() !== false) {
-            continue;
-        }
         $database->beginTransaction();
         try {
-            addDemoAccount($database, $ownerId, $fixture, $regionIds, gameTime($database, $ownerId, $now));
+            $existing->execute([$fixture[0]]);
+            $account = $existing->fetch();
+            if ($account === false) {
+                addDemoAccount($database, $ownerId, $fixture, $regionIds, gameTime($database, $ownerId, $now));
+            } elseif ((int) $account['owner_id'] === $ownerId && $fixture[5] !== null) {
+                restoreDemoTransferHistory($database, $account, $fixture, $regionIds, gameTime($database, $ownerId, $now));
+            }
             $database->commit();
         } catch (Throwable $exception) {
             if ($database->inTransaction()) {
