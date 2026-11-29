@@ -6,6 +6,7 @@ check('Три уникальных матча после переноса зав
     $database->prepare('UPDATE accounts SET mmr = 1800 WHERE id = ?')->execute([$id]);
     $before = assignMatch($database, $id, $ownerId, $now);
     sameValue('EUW', $before['region_code']);
+    sameValue(0, (int) $before['account_number']);
     $receipt = tryTransfer($id, 'EUW', 'ASIA');
     sameValue(1780, (int) accountState($id)['mmr']);
     expectDomainFailure(fn () => finishMatch($database, $id, $ownerId, (int) $before['id'],
@@ -13,6 +14,7 @@ check('Три уникальных матча после переноса зав
     for ($number = 1; $number <= PLACEMENT_GAMES; $number++) {
         $match = assignMatch($database, $id, $ownerId, $now);
         sameValue('ASIA', $match['region_code']);
+        sameValue($number, (int) $match['account_number']);
         $result = demoResult($database, accountState($id), (int) $match['id'], 'win');
         finishMatch($database, $id, $ownerId, (int) $match['id'], $result, $now);
         finishMatch($database, $id, $ownerId, (int) $match['id'], $result, $now);
@@ -66,17 +68,21 @@ check('Назначение сервера не меняет регион, ба�
     expectDomainFailure(fn () => assignMatch($database, $noServerId, $ownerId, $now), 'нет доступных');
 });
 
-check('Нумерация матчей начинается с нуля у каждого аккаунта', function () use ($database, $ownerId, $now): void {
+check('Нумерация матчей начинается с нуля у каждого аккаунта в каждом сезоне', function () use ($database, $ownerId, $now): void {
     $one = testAccount();
     $two = testAccount();
-    $first = assignMatch($database, $one, $ownerId, $now);
     $other = assignMatch($database, $two, $ownerId, $now);
-    sameValue(0, (int) $first['account_number']);
     sameValue(0, (int) $other['account_number']);
-    finishMatch($database, $one, $ownerId, (int) $first['id'],
-        demoResult($database, accountState($one), (int) $first['id'], 'win'), $now);
-    $second = assignMatch($database, $one, $ownerId, $now);
-    sameValue(1, (int) $second['account_number']);
+    $boundary = new DateTimeImmutable(requireSeason($database, $now)['ends_at'], new DateTimeZone('UTC'));
+    foreach ([$now, $boundary] as $time) {
+        foreach ([0, 1, 2] as $number) {
+            $match = assignMatch($database, $one, $ownerId, $time);
+            sameValue($number, (int) $match['account_number']);
+            $matchId = (int) $match['id'];
+            finishMatch($database, $one, $ownerId, $matchId,
+                demoResult($database, accountState($one), $matchId, 'win'), $time);
+        }
+    }
 });
 
 check('Обычные матчи дают +10 и −8, переход происходит на 50 очках', function () use ($database, $ownerId, $regionIds, $now): void {

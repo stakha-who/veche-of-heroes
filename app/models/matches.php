@@ -17,9 +17,13 @@ function matchByAccount(PDO $database, int $matchId, int $accountId): ?array
 {
     $query = $database->prepare(
         'SELECT m.*, s.name AS server_name, r.code AS region_code,
-            (SELECT COUNT(*) FROM matches older WHERE older.account_id = m.account_id AND older.id < m.id) AS account_number
+            (SELECT COUNT(*) FROM matches older
+             JOIN rankings older_rank ON older_rank.id = older.ranking_id
+             WHERE older.account_id = m.account_id AND older_rank.season_id = current_rank.season_id
+                AND older.id < m.id) AS account_number
          FROM matches m JOIN match_servers s ON s.id = m.match_server_id
          JOIN regions r ON r.id = s.region_id
+         JOIN rankings current_rank ON current_rank.id = m.ranking_id
          WHERE m.id = ? AND m.account_id = ?'
     );
     $query->execute([$matchId, $accountId]);
