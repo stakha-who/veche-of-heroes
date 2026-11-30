@@ -40,6 +40,35 @@ function assertStartupState(bool $condition, string $message): void
 [$status, $output] = runStartupScript('migrate.php');
 assertStartupState($status === 0, $output);
 
+$entries = $database->query('SELECT name FROM schema_migrations ORDER BY name')->fetchAll(PDO::FETCH_COLUMN);
+$database->exec("INSERT INTO regions (code, name) VALUES ('TEST', 'Проверка сохранности данных')");
+$database->exec('DELETE FROM schema_migrations');
+[$status, $output] = runStartupScript('migrate.php');
+assertStartupState($status === 0, $output);
+assertStartupState($database->query('SELECT name FROM schema_migrations ORDER BY name')->fetchAll(PDO::FETCH_COLUMN) === $entries,
+    'Повторный запуск не восстановил все записи журнала.');
+assertStartupState($database->query("SELECT name FROM regions WHERE code = 'TEST'")->fetchColumn() === 'Проверка сохранности данных',
+    'Повторный запуск изменил данные существующей таблицы.');
+$database->exec("DELETE FROM regions WHERE code = 'TEST'");
+echo "OK   Повторный запуск восстанавливает журнал всех миграций и сохраняет данные\n";
+
+$database->exec("DELETE FROM schema_migrations WHERE name IN ('002_regions.sql', '010_transfer_mmr.sql')");
+$database->exec('ALTER TABLE regions DROP INDEX code');
+[$status, $output] = runStartupScript('migrate.php');
+assertStartupState($status !== 0 && str_contains($output, 'индекса regions.code'),
+    'Без ожидаемого уникального индекса миграция 002 должна завершиться ошибкой.');
+$database->exec('ALTER TABLE regions ADD UNIQUE (code)');
+$database->exec('ALTER TABLE transfers DROP COLUMN mmr_after');
+[$status, $output] = runStartupScript('migrate.php');
+assertStartupState($status !== 0 && str_contains($output, 'transfers.mmr_after'),
+    'Частично совпадающая схема не должна приниматься для миграции 010.');
+assertStartupState($database->query("SELECT name FROM schema_migrations WHERE name = '010_transfer_mmr.sql'")->fetchColumn() === false,
+    'Частичная миграция попала в журнал.');
+$database->exec('ALTER TABLE transfers ADD COLUMN mmr_after INT NULL');
+[$status, $output] = runStartupScript('migrate.php');
+assertStartupState($status === 0, $output);
+echo "OK   Повреждённая или частичная схема не отмечается как применённая\n";
+
 // Воспроизводим сбой после изменения схемы и до записи в журнал.
 $database->exec("DELETE FROM schema_migrations WHERE name IN ('017_item_catalog.sql', '019_demo_clock.sql')");
 $database->exec("DELETE FROM item_catalog WHERE name = 'Ратный клинок'");
