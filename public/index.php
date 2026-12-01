@@ -21,6 +21,7 @@ if ($path === '/health') {
 }
 
 require __DIR__ . '/../app/view.php';
+require __DIR__ . '/../app/models/auth.php';
 require __DIR__ . '/../app/session.php';
 require __DIR__ . '/../app/controllers/auth.php';
 require __DIR__ . '/../app/models/accounts.php';

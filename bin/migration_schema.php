@@ -94,6 +94,11 @@ function migrationSchema(string $name): ?array
         '016_account_removal.sql' => ['table' => 'accounts', 'columns' => ['deleted_at' => ['datetime', true]]],
         '019_demo_clock.sql' => ['table' => 'users', 'columns' => ['demo_days_elapsed' => ['smallint unsigned', false, '0']]],
         '020_account_avatar.sql' => ['table' => 'accounts', 'columns' => ['avatar_id' => ['tinyint unsigned', true]]],
+        '021_login_attempts.sql' => [
+            'table' => 'login_attempts', 'create' => true,
+            'columns' => ['client_ip' => ['varbinary(16)'], 'window_started_at' => ['datetime'], 'attempts' => ['tinyint unsigned']],
+            'indexes' => ['PRIMARY' => [false, 'client_ip']],
+        ],
         default => null,
     };
 }

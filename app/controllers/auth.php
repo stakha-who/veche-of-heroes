@@ -16,11 +16,18 @@ function loginSubmit(): void
         return;
     }
     $username = trim(postValue('username'));
+    $retryAfter = reserveLoginAttempt(db(), $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0', new DateTimeImmutable());
+    if ($retryAfter > 0) {
+        header('Retry-After: ' . $retryAfter);
+        render('login', ['pageTitle' => 'Вход', 'message' => 'Слишком много попыток входа. Повтори позже.',
+            'username' => $username], 429);
+        return;
+    }
     $password = postValue('password');
     $query = db()->prepare('SELECT id, password_hash FROM users WHERE username = ?');
     $query->execute([$username]);
     $user = $query->fetch();
-    if (!$user || !password_verify($password, $user['password_hash'])) {
+    if (!$user || !userMaySignIn(db(), (int) $user['id']) || !password_verify($password, $user['password_hash'])) {
         render('login', ['pageTitle' => 'Вход', 'message' => 'Неверное имя пользователя или пароль.', 'username' => $username], 422);
         return;
     }

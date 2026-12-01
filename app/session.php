@@ -28,7 +28,12 @@ function validCsrf(): bool
 
 function currentUserId(): ?int
 {
-    return isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null;
+    $id = isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null;
+    if ($id !== null && !userMaySignIn(db(), $id)) {
+        unset($_SESSION['user_id']);
+        return null;
+    }
+    return $id;
 }
 
 function requireLogin(): int
